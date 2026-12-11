@@ -19,6 +19,9 @@ const stateSchema = z.object({ version: z.literal(1), account: z.string(), salt:
 type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 
+/** 30 days, the upstream default. `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS` overrides it. */
+export const DEFAULT_REFRESH_TTL_MS = 30 * 86400_000
+
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
 function successor(token: string, nonce: string, deviceId: string) {
@@ -31,7 +34,15 @@ function successor(token: string, nonce: string, deviceId: string) {
 export class Store {
   private state: z.infer<typeof stateSchema>
   onInvalidate: (id: string) => void = () => {}
-  constructor(private readonly file: string, readonly account: string, password: string) {
+  constructor(
+    private readonly file: string,
+    readonly account: string,
+    password: string,
+    /** How long a refresh token stays usable. 0 means "never expire" (see `config.ts`). */
+    private readonly refreshTtlMs: number = DEFAULT_REFRESH_TTL_MS,
+    /** Renew the deadline on every rotation instead of keeping the enrollment deadline. */
+    private readonly slidingRotation = false,
+  ) {
     const previous = existsSync(file) ? stateSchema.parse(JSON.parse(readFileSync(file, 'utf8'))) : undefined
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
@@ -63,7 +74,7 @@ export class Store {
     this.invalidate(descriptor.deviceId)
     return this.issue(descriptor.deviceId)
   }
-  private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000, previous?: { token: string; record: SavedToken }) {
+  private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + (this.refreshTtlMs > 0 ? this.refreshTtlMs : Number.MAX_SAFE_INTEGER), previous?: { token: string; record: SavedToken }) {
     const tokens = { ...this.state.tokens }
     for (const [key, value] of Object.entries(tokens)) if (value.expires <= Date.now()) delete tokens[key]
     if (Object.keys(tokens).length + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
@@ -95,13 +106,18 @@ export class Store {
     const record = this.state.tokens[hash(token)]
     if (!record || record.kind !== 'refresh' || record.deviceId !== deviceId) throw new ApiError('AUTH_INVALID', 401)
     if (record.expires <= Date.now()) throw new ApiError('TOKEN_EXPIRED', 401)
-    if (!record.used) return this.issue(deviceId, record.expires, { token, record })
+    // With sliding rotation every use renews the deadline, so a device that keeps
+    // connecting never has to be authorized again. Off by default: upstream keeps the
+    // enrollment deadline for the life of the refresh-token chain.
+    if (!record.used) return this.issue(deviceId, this.slidingRotation ? undefined : record.expires, { token, record })
     // Legacy consumed tokens have no recovery record. Reject them without
     // invalidating credentials that may already be in use by this device.
     if (!record.recovery) throw new ApiError('AUTH_INVALID', 401)
     const pair = successor(token, record.recovery.nonce, deviceId)
     const next = this.state.tokens[hash(pair.refreshToken)]
-    if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.expires !== record.expires) {
+    // A rotated successor may carry a later deadline (sliding window); it may never
+    // carry an earlier one, which would mean the recovery record is not ours.
+    if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.expires < record.expires) {
       throw new ApiError('INTERNAL_ERROR', 503)
     }
     if (next.used) throw new ApiError('AUTH_INVALID', 401)

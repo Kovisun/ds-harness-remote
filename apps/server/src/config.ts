@@ -142,3 +142,31 @@ export function parseAttentionWebhookUrl(value: unknown): URL | undefined {
     'Invalid DSH_SERVER_ATTENTION_WEBHOOK_URL: must use https: (or http://127.0.0.1, http://localhost, or http://[::1]).',
   )
 }
+
+/**
+ * `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS`: how long a device may stay away before it
+ * has to be authorized again. `0` keeps refresh tokens from expiring at all.
+ * Rotation is a sliding window, so a device that connects at least once inside
+ * this window is never asked to sign in again.
+ */
+export function normalizeRefreshTokenTtlMs(value: unknown): number {
+  const fallback = 30 * 86400_000
+  if (value === undefined || value === null) return fallback
+  if (typeof value === 'string' && value.trim() === '') return fallback
+  const days = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(days) || !Number.isInteger(days) || days < 0 || days > 36_500) {
+    console.warn('[config] Invalid DSH_SERVER_REFRESH_TOKEN_TTL_DAYS. Must be an integer between 0 and 36500. Falling back to 30.')
+    return fallback
+  }
+  return days === 0 ? 0 : days * 86400_000
+}
+
+/** `DSH_SERVER_REFRESH_TOKEN_SLIDING`: renew the refresh deadline on every rotation. */
+export function normalizeRefreshTokenSliding(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  const normalized = String(value).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['', '0', 'false', 'no', 'off'].includes(normalized)) return false
+  console.warn('[config] Invalid DSH_SERVER_REFRESH_TOKEN_SLIDING. Use 1/0. Falling back to 0.')
+  return false
+}

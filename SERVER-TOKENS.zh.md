@@ -1,0 +1,35 @@
+# 自建中继服务器：设备令牌有效期
+
+上游 `apps/server/src/store.ts` 里刷新令牌的有效期是**硬编码 30 天**，而且轮换时**沿用原始到期时间**（`issue(deviceId, record.expires, …)`）。也就是说：
+
+- 访问令牌（1 小时）会自动轮换，不需要管；
+- 刷新令牌从设备授权那一刻起算 30 天，**用得再勤也不会延长**；
+- 超过 30 天没被重新授权 → 客户端报 `ACCOUNT_AUTH_REQUIRED / refresh_token_expired`，主机控制连接断开，手机端连接全被拒（日志：`connection rejected by account authorization`）。
+
+本 fork 增加了两个环境变量（默认行为与上游一致）：
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `DSH_SERVER_REFRESH_TOKEN_SLIDING` | `1` = 每次轮换都续期（滑动窗口），活跃设备永不掉线 | `0`（上游语义） |
+| `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS` | 刷新令牌有效期（天），`0` = 永不过期 | `30` |
+
+推荐配置（既不用管期限，也不改上游语义太多）：
+
+```env
+DSH_SERVER_REFRESH_TOKEN_SLIDING=1
+DSH_SERVER_REFRESH_TOKEN_TTL_DAYS=3650
+```
+
+## 部署
+
+服务器端改动只影响 `apps/server`，客户端插件无需升级：
+
+```bash
+git clone https://github.com/Kovisun/ds-harness-remote.git
+cd ds-harness-remote
+pnpm install --frozen-lockfile
+pnpm --filter @dsh-remote/server build
+# docker compose 部署时把上面两个变量写进 .env / compose environment
+```
+
+改完重启服务，已存在的设备令牌**不会**被延长（旧的到期时间仍留在 state.json 里），所以第一次仍要重新授权一次，之后才会按新规则续期。

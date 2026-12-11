@@ -17,7 +17,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'refresh-recovery-')); file = join(dir, 'state.json')
   now = Date.now()
   vi.spyOn(Date, 'now').mockImplementation(() => now)
-  store = new Store(file, account, password)
+  // This file exercises the sliding rotation this fork adds on top of upstream.
+  store = new Store(file, account, password, 30 * 86400_000, true)
 })
 afterEach(() => { vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }) })
 const saved = () => JSON.parse(readFileSync(file, 'utf8'))
@@ -26,17 +27,19 @@ function rewrite(change: (state: ReturnType<typeof saved>) => void) {
   store = new Store(file, account, password)
 }
 
-it('recovers after the access bearer expires and is pruned without extending refresh lifetime', () => {
+it('recovers after the access bearer expires, and every rotation renews the refresh window', () => {
   const d = descriptor(), original = store.register(d), rotated = store.refresh(d.deviceId, original.refreshToken)
   now += 2 * 60 * 60_000
   store.register(descriptor()) // normal expiry cleanup removes the old access bearer
-  store = new Store(file, account, password)
+  store = new Store(file, account, password, 30 * 86400_000, true)
   expect(store.refresh(d.deviceId, original.refreshToken)).toEqual(rotated)
   expect(() => store.authenticate(rotated.accessToken)).toThrow()
   const next = store.refresh(d.deviceId, rotated.refreshToken)
-  expect(next.refreshTokenExpiresAt).toBe(original.refreshTokenExpiresAt)
+  // Sliding window: using the token pushes the deadline out, so an active device never expires.
+  expect(next.refreshTokenExpiresAt).toBe(now + 30 * 86400_000)
+  expect(next.refreshTokenExpiresAt).toBeGreaterThan(original.refreshTokenExpiresAt)
   expect(store.authenticate(next.accessToken).descriptor.deviceId).toBe(d.deviceId)
-  now = original.refreshTokenExpiresAt
+  now = next.refreshTokenExpiresAt
   expect(() => store.refresh(d.deviceId, original.refreshToken)).toThrow('TOKEN_EXPIRED')
   expect(() => store.refresh(d.deviceId, next.refreshToken)).toThrow('TOKEN_EXPIRED')
 })
@@ -113,4 +116,14 @@ it('fails closed on damaged recovery metadata without revoking valid credentials
       expect(saved().tokens[hash(old.refreshToken)]).toBeDefined()
     },
   })))
+})
+
+it('never expires a refresh token when the server TTL is 0', () => {
+  const plain = new Store(join(dir, 'forever.json'), account, password, 0, true)
+  const d = descriptor()
+  const first = plain.register(d)
+  now += 40 * 86400_000
+  const rotated = plain.refresh(d.deviceId, first.refreshToken)
+  expect(rotated.refreshTokenExpiresAt).toBeGreaterThan(now + 3650 * 86400_000)
+  expect(plain.authenticate(rotated.accessToken).descriptor.deviceId).toBe(d.deviceId)
 })

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { MAX_DEVICE_NAME_LENGTH, deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson } from '@dsh-remote/protocol'
-import { ApiError, Store, equal, hash, secret } from './store.js'
+import { ApiError, DEFAULT_REFRESH_TTL_MS, Store, equal, hash, secret } from './store.js'
 import { Gateway } from './gateway.js'
 import { AttentionWebhookDispatcher, type AttentionWebhookOptions } from './attention-webhook.js'
 import { buildIceServers, parseIceConfig, type IceConfig } from './ice.js'
@@ -40,6 +40,10 @@ export interface Config {
   logLevel?: LogLevel
   ice?: IceConfig
   attentionWebhookUrl?: string
+  /** Refresh-token lifetime in ms; `0` never expires (`DSH_SERVER_REFRESH_TOKEN_TTL_DAYS`). */
+  refreshTokenTtlMs?: number
+  /** Renew the refresh deadline on every rotation (`DSH_SERVER_REFRESH_TOKEN_SLIDING`). */
+  refreshTokenSliding?: boolean
   attentionWebhookOptions?: Omit<AttentionWebhookOptions, 'logger'>
 }
 
@@ -172,7 +176,7 @@ export function createRemoteServer(config: Config) {
   const trustedProxyIps = normalizeTrustedProxyIps(config.trustedProxyIps)
   const ice = config.ice ?? parseIceConfig({})
   const attentionWebhookUrl = parseAttentionWebhookUrl(config.attentionWebhookUrl)
-  const store = new Store(config.dataFile, config.account.trim(), config.password)
+  const store = new Store(config.dataFile, config.account.trim(), config.password, config.refreshTokenTtlMs ?? DEFAULT_REFRESH_TTL_MS, config.refreshTokenSliding ?? false)
   const assets = readAssets()
   const sessions = new Map<string, number>()
   const limits = new Map<string, { count: number; until: number }>()
