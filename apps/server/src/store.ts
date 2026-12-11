@@ -50,7 +50,17 @@ export class Store {
     if (this.state.account !== account) this.state.devices = {}
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) this.state.tokens = {}
     Object.assign(this.state, { account, verifier })
-    this.save()
+    // Turning the lifetime off must also free the devices that already hold a token,
+    // otherwise every one of them has to be authorized once more before it benefits.
+    if (this.refreshTtlMs === 0) {
+      let extended = false
+      for (const record of Object.values(this.state.tokens)) {
+        if (record.kind !== 'refresh' || record.expires >= Date.now() + Number.MAX_SAFE_INTEGER) continue
+        record.expires = Date.now() + Number.MAX_SAFE_INTEGER
+        extended = true
+      }
+      if (extended) this.save()
+    }
   }
   private save(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })

@@ -127,3 +127,15 @@ it('never expires a refresh token when the server TTL is 0', () => {
   expect(rotated.refreshTokenExpiresAt).toBeGreaterThan(now + 3650 * 86400_000)
   expect(plain.authenticate(rotated.accessToken).descriptor.deviceId).toBe(d.deviceId)
 })
+
+
+it('frees already-stored refresh tokens when the lifetime is switched off', () => {
+  const path = join(dir, 'existing.json')
+  const before = new Store(path, account, password)
+  const d = descriptor()
+  const issued = before.register(d)
+  expect(issued.refreshTokenExpiresAt).toBeLessThan(Date.now() + 3650 * 86400_000)
+  const after = new Store(path, account, password, 0)
+  const rotated = after.refresh(d.deviceId, issued.refreshToken)
+  expect(rotated.refreshTokenExpiresAt).toBeGreaterThan(Date.now() + 3650 * 86400_000)
+})
