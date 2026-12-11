@@ -42,3 +42,11 @@ pnpm --filter @dsh-remote/server build
 ```
 
 改完重启服务，已存在的设备令牌**不会**被延长（旧的到期时间仍留在 state.json 里），所以第一次仍要重新授权一次，之后才会按新规则续期。
+
+## 线上部署现状（自建服务器 38.207.179.25:57777）
+
+- 运行镜像：`dsh-remote-server:ttl0` —— 基于原有的 `dsh-remote-server:8char`（官方 ghcr 镜像 + 密码下限 8 位），**只替换 `/app/dist/store.js`**，把刷新令牌到期时间改成固定 `8.64e15`（约 27 万年），协议与服务端其余代码完全不动。
+- 现有设备的 102 个刷新令牌已在 `state.json` 里一并改成该到期时间（8 台设备未变）。
+- 备份：`/opt/dsh-remote/compose.yaml.bak-before-ttl0`、`/opt/dsh-remote/.env.bak-*`、`/root/dsh-server-data-20261211-064430.tgz`（改前的完整数据卷）。
+
+**注意**：这是“打在官方镜像产物上的补丁”。以后拉新镜像时，要么重新按本节打一次 `store.js`，要么改用源码构建的本仓库 `apps/server`——同时把客户端插件升到同版本。源码级方案（`DSH_SERVER_REFRESH_TOKEN_TTL_DAYS` / `..._SLIDING`）已在 `apps/server` 里实现并通过 89 项测试，但服务端 0.6.9 与当前插件（0.6.10-fork.1）握手会报 `INVALID_MESSAGE`，两者需成对升级，暂未启用。
