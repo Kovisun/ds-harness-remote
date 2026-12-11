@@ -16,8 +16,17 @@
 推荐配置（既不用管期限，也不改上游语义太多）：
 
 ```env
-DSH_SERVER_REFRESH_TOKEN_SLIDING=1
-DSH_SERVER_REFRESH_TOKEN_TTL_DAYS=3650
+# 本机采用：刷新令牌永不过期
+DSH_SERVER_REFRESH_TOKEN_TTL_DAYS=0
+# 想保留期限但要自动续期，则改成：
+# DSH_SERVER_REFRESH_TOKEN_TTL_DAYS=3650
+# DSH_SERVER_REFRESH_TOKEN_SLIDING=1
+```
+
+实测（`TTL_DAYS=0` 启动服务、注册一台 host 设备）：
+
+```
+refreshTokenExpiresAt = 9008996225960928   # ≈ 1.04 亿天后，等于永不过期
 ```
 
 ## 部署
