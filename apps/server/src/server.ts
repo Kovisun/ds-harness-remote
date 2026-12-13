@@ -30,6 +30,10 @@ export interface Config {
   account: string
   password: string
   dataFile: string
+  /** Refresh-token lifetime in ms; 0 means "never expire". */
+  refreshTokenTtlMs?: number
+  /** Renew the refresh deadline on every rotation. */
+  refreshTokenSliding?: boolean
   publicUrl: string
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
@@ -173,7 +177,13 @@ export function createRemoteServer(config: Config) {
   const trustedProxyIps = normalizeTrustedProxyIps(config.trustedProxyIps)
   const ice = config.ice ?? parseIceConfig({})
   const attentionWebhookUrl = parseAttentionWebhookUrl(config.attentionWebhookUrl)
-  const store = new Store(config.dataFile, config.account.trim(), config.password)
+  const store = new Store(
+    config.dataFile,
+    config.account.trim(),
+    config.password,
+    config.refreshTokenTtlMs,
+    config.refreshTokenSliding,
+  )
   const assets = readAssets()
   const sessions = new Map<string, number>()
   const limits = new Map<string, { count: number; until: number }>()
