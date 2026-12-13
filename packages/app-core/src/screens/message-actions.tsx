@@ -1,5 +1,7 @@
 import { createContext, memo, useContext, useEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import { TextSelectionSheet } from '../ui/selectable-text'
+import { TextSelect } from 'lucide-react-native'
 import { Alert } from '../ui/alert'
 import * as Clipboard from 'expo-clipboard'
 import type { ChatItemBase, ChatMessage, RemoteSession } from '../types'
@@ -166,6 +168,7 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
   ))
   const time = messageTime(item)
   const [copied, setCopied] = useState(false)
+  const [selection, setSelection] = useState<string>()
   const [usageOpen, setUsageOpen] = useState(false)
   const copyOpacity = useRef(new Animated.Value(1)).current
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -210,8 +213,20 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
     ])
   }
 
+  const selectionButton = item.text.length > 0 && (
+    <Pressable accessibilityRole="button" accessibilityLabel={strings.messageActions.selectText}
+      hitSlop={8} style={styles.selectionButton} onPress={() => setSelection(item.text)}>
+      <TextSelect size={14} color={colors.muted} />
+      <Text style={[styles.timeText, { color: colors.muted, marginLeft: 0 }]}>{strings.messageActions.selectText}</Text>
+    </Pressable>
+  )
+  const selectionSheet = selection !== undefined && (
+    <TextSelectionSheet text={selection} onClosed={() => setSelection(undefined)} />
+  )
+
   if (user) {
     return (
+      <>
       <View style={[styles.row, styles.userRow]}>
         {time !== undefined && !hideTime && <Text style={[styles.userTimeText, { color: colors.subtle }]}>{messageClock(time)}</Text>}
         <Animated.View style={{ opacity: copyOpacity }}>
@@ -224,13 +239,16 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
             onPress={handleCopy}
           >
             {copied ? (
-              <IconCheckOutline size={13} color={colors.primary} />
+              <IconCheckOutline size={13} color={colors.muted} />
             ) : (
               <IconCopyOutline size={13} color={colors.subtle} />
             )}
           </Pressable>
         </Animated.View>
+        {selectionButton}
       </View>
+      {selectionSheet}
+      </>
     )
   }
 
@@ -254,12 +272,13 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
             onPress={handleCopy}
           >
             {copied ? (
-              <IconCheckOutline size={14} color={colors.primary} />
+              <IconCheckOutline size={14} color={colors.muted} />
             ) : (
               <IconCopyOutline size={14} color={colors.muted} />
             )}
           </Pressable>
         </Animated.View>
+        {selectionButton}
         {supportsBranch && (
           <Pressable
             accessibilityRole="button"
@@ -294,6 +313,7 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
         )}
       </View>
 
+      {selectionSheet}
       {usageOpen && item.usage !== undefined && (
         <TurnUsageModal
           visible={usageOpen}
@@ -307,11 +327,13 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
 })
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', minHeight: 24 },
+  selectionButton: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 32 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minHeight: 24 },
   userRow: { justifyContent: 'flex-end', gap: 6, paddingTop: 3, paddingRight: 2 },
   userTimeText: { fontSize: 11, fontVariant: ['tabular-nums'] },
   assistantRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 10,
     minHeight: 28,
