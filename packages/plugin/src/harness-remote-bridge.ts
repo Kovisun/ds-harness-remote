@@ -192,6 +192,11 @@ function requiresLocalCuaConsent(frame: Record<string, unknown>): boolean {
 }
 
 /** Fixed Typert Remote subset exposed to authenticated peers. */
+declare global {
+  /** Published by the local dsh-session-delete plugin; absent on a stock Host. */
+  var __dshSessionDeletion: ((args: Record<string, unknown>) => Promise<TypertRpcResult>) | undefined
+}
+
 export const HARNESS_REMOTE_ALLOWLIST = [
   ...core03Calls,
   ...core03Streams,
@@ -260,6 +265,8 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'session/canOpenWorkspacePath',
   'session/control',
   'session/create',
+  'session/delete',
+  'session/deletion',
   'session/follow',
   'session/fork',
   'session/list',
@@ -506,6 +513,21 @@ export class HarnessRemoteBridge {
       return this.gateway.dispatch(params.endpoint, { args }, signal)
     }
     this.assertAllowed(params.endpoint)
+    // Permanent session deletion is owned by a local DSH plugin, not by the Gateway (which has
+    // no delete endpoint). That plugin publishes one process-level hook; a Host without it
+    // keeps reporting the capability as unsupported instead of failing the peer's call.
+    if (params.endpoint === 'session/deletion') {
+      return { ok: true, value: { supported: typeof globalThis.__dshSessionDeletion === 'function', version: 1 } }
+    }
+    if (params.endpoint === 'session/delete') {
+      const handler = globalThis.__dshSessionDeletion
+      if (typeof handler !== 'function') throw new RpcError('METHOD_NOT_ALLOWED', 'Session deletion is not installed on this Host.')
+      // Envelope unwrapping is inlined so the patch does not depend on private bundle helpers.
+      const root = isRecord(params.payload) ? params.payload : {}
+      const args = isRecord(root.args) ? root.args : root
+      const inner = args.request ?? args._request ?? args
+      return await handler(isRecord(inner) ? inner : {})
+    }
     if (core03Streams.includes(params.endpoint)) throw new RpcError('METHOD_NOT_ALLOWED', 'Use a stream for this endpoint.')
     if (params.endpoint === 'actionCards/act') await this.checkCardAction(params.payload)
     if (TERMINAL_STREAMS.has(params.endpoint)) throw new RpcError('METHOD_NOT_ALLOWED', 'Use a stream for this terminal endpoint.')

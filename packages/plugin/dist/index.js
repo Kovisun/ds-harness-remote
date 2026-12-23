@@ -135862,6 +135862,8 @@ var HARNESS_REMOTE_ALLOWLIST = [
   "session/canOpenWorkspacePath",
   "session/control",
   "session/create",
+  "session/delete",
+  "session/deletion",
   "session/follow",
   "session/fork",
   "session/list",
@@ -136053,6 +136055,17 @@ var HarnessRemoteBridge = class {
       return this.gateway.dispatch(params.endpoint, { args }, signal2);
     }
     this.assertAllowed(params.endpoint);
+    if (params.endpoint === "session/deletion") {
+      return { ok: true, value: { supported: typeof globalThis.__dshSessionDeletion === "function", version: 1 } };
+    }
+    if (params.endpoint === "session/delete") {
+      const handler = globalThis.__dshSessionDeletion;
+      if (typeof handler !== "function") throw new RpcError("METHOD_NOT_ALLOWED", "Session deletion is not installed on this Host.");
+      const root2 = isRecord32(params.payload) ? params.payload : {};
+      const args = isRecord32(root2.args) ? root2.args : root2;
+      const inner = args.request ?? args._request ?? args;
+      return await handler(isRecord32(inner) ? inner : {});
+    }
     if (core03Streams.includes(params.endpoint)) throw new RpcError("METHOD_NOT_ALLOWED", "Use a stream for this endpoint.");
     if (params.endpoint === "actionCards/act") await this.checkCardAction(params.payload);
     if (TERMINAL_STREAMS.has(params.endpoint)) throw new RpcError("METHOD_NOT_ALLOWED", "Use a stream for this terminal endpoint.");
