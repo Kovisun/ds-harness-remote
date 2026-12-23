@@ -79,6 +79,11 @@ type SaveSnapshot = {
 type SaveOptions = { fromTouchTimer?: boolean }
 export type IssuedTokens = { accessToken: string; refreshToken: string; accessTokenExpiresAt: number; refreshTokenExpiresAt: number }
 
+/** 30 days, the upstream default. `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS` overrides it. */
+export const DEFAULT_REFRESH_TTL_MS = 30 * 86400_000
+/** Stand-in deadline when the lifetime is switched off (~273,972 years ahead). */
+const NEVER_EXPIRES = 8.64e15
+
 export interface PairingDeviceInput {
   deviceId: string
   name: string
@@ -127,7 +132,16 @@ export class Store {
     const { errorName, errorCode } = redactPersistError(error)
     console.error('Store background save failed:', errorCode ? `${errorName} (${errorCode})` : errorName)
   }
-  constructor(private readonly file: string, readonly account: string, password: string, pairingEnabled = true) {
+  constructor(
+    private readonly file: string,
+    readonly account: string,
+    password: string,
+    pairingEnabled = true,
+    /** How long a refresh token stays usable. 0 means "never expire" (see `config.ts`). */
+    private readonly refreshTtlMs: number = DEFAULT_REFRESH_TTL_MS,
+    /** Renew the deadline on every rotation instead of keeping the enrollment deadline. */
+    private readonly slidingRotation = false,
+  ) {
     const previous = existsSync(file) ? stateSchema.parse(JSON.parse(readFileSync(file, 'utf8'))) : undefined
     const salt = previous?.salt ?? secret()
     const verifier = scryptSync(password, salt, 32).toString('hex')
@@ -145,6 +159,13 @@ export class Store {
     if (!pairingEnabled) delete this.state.pairings
     this.state.version = 2
     Object.assign(this.state, { account, verifier })
+    // Turning the lifetime off must also free the devices that already hold a token,
+    // otherwise every one of them has to be authorized once more before it benefits.
+    if (this.refreshTtlMs === 0) {
+      for (const record of Object.values(this.state.tokens)) {
+        if (record.kind === 'refresh' && record.expires < NEVER_EXPIRES) record.expires = NEVER_EXPIRES
+      }
+    }
     this.saveSync()
   }
   private saveSync(): void {
@@ -595,9 +616,19 @@ export class Store {
       return issued
     })
   }
+  /** Deadline for a freshly issued refresh token. */
+  private defaultRefreshExpiresAt(): number {
+    return this.refreshTtlMs === 0 ? NEVER_EXPIRES : Date.now() + this.refreshTtlMs
+  }
+  /** Deadline for the token that replaces `currentExpires` after a rotation. */
+  private nextRefreshExpiresAt(currentExpires: number): number {
+    if (this.refreshTtlMs === 0) return NEVER_EXPIRES
+    if (!this.slidingRotation) return currentExpires
+    return Math.max(currentExpires, Date.now() + this.refreshTtlMs)
+  }
   private prepareIssue(
     deviceId: string,
-    refreshTokenExpiresAt = Date.now() + 30 * 86400_000,
+    refreshTokenExpiresAt = this.defaultRefreshExpiresAt(),
     previous?: { token: string; record: SavedToken },
     excludeDeviceId?: string,
     sourceTokens: Record<string, SavedToken> = this.state.tokens,
@@ -655,7 +686,7 @@ export class Store {
       if (!record || record.kind !== 'refresh' || record.deviceId !== deviceId) throw new ApiError('AUTH_INVALID', 401)
       if (record.expires <= Date.now()) throw new ApiError('TOKEN_EXPIRED', 401)
       if (!record.used) {
-        const { tokens: candidateTokens, issued } = this.prepareIssue(deviceId, record.expires, { token, record })
+        const { tokens: candidateTokens, issued } = this.prepareIssue(deviceId, this.nextRefreshExpiresAt(record.expires), { token, record })
         // Commit consumption, recovery metadata and the successor together. A failed
         // write must leave the previous token usable both in memory and after restart.
         await this.save({ tokens: candidateTokens })
@@ -667,7 +698,7 @@ export class Store {
       if (!record.recovery) throw new ApiError('AUTH_INVALID', 401)
       const pair = successor(token, record.recovery.nonce, deviceId)
       const next = this.state.tokens[hash(pair.refreshToken)]
-      if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.expires !== record.expires) {
+      if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.expires !== this.nextRefreshExpiresAt(record.expires)) {
         throw new ApiError('INTERNAL_ERROR', 503)
       }
       if (next.used) throw new ApiError('AUTH_INVALID', 401)

@@ -49,6 +49,10 @@ export interface Config {
   account: string
   password: string
   dataFile: string
+  /** Refresh-token lifetime in ms; 0 means "never expire". */
+  refreshTokenTtlMs?: number
+  /** Renew the refresh deadline on every rotation. */
+  refreshTokenSliding?: boolean
   publicUrl: string
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
@@ -198,7 +202,14 @@ export function createRemoteServer(config: Config) {
     ? { enabled: config.devicePairing }
     : (config.devicePairing ?? {})
   const pairingEnabled = pairingCfg.enabled !== false
-  const store = new Store(config.dataFile, config.account.trim(), config.password, pairingEnabled)
+  const store = new Store(
+    config.dataFile,
+    config.account.trim(),
+    config.password,
+    pairingEnabled,
+    config.refreshTokenTtlMs,
+    config.refreshTokenSliding,
+  )
   const assets = readAssets()
   const sessions = new Map<string, number>()
   const limits = new Map<string, { count: number; until: number }>()
