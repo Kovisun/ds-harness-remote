@@ -154,6 +154,7 @@ const SESSION_LIST_INVALIDATING_ENDPOINTS = new Set([
   'workspace/archiveSession',
   'workspace/unarchiveSession',
   'workspace/delete',
+  'workspace/deleteSession',
   'workspace/pinSession',
   'workspace/unpinSession',
 ])
@@ -200,6 +201,11 @@ function requiresLocalCuaConsent(frame: Record<string, unknown>): boolean {
 }
 
 /** Fixed Typert Remote subset exposed to authenticated peers. */
+declare global {
+  /** Legacy hook published by dsh-session-delete on DSH 0.3 hosts; unused on 0.4.1+. */
+  var __dshSessionDeletion: ((args: Record<string, unknown>) => Promise<TypertRpcResult>) | undefined
+}
+
 export const HARNESS_REMOTE_ALLOWLIST = [
   ...unaryOnlyCalls,
   ...streamOnlyCalls,
@@ -268,6 +274,8 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'session/canOpenWorkspacePath',
   'session/control',
   'session/create',
+  'session/delete',
+  'session/deletion',
   'session/follow',
   'session/fork',
   'session/list',
@@ -317,6 +325,7 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'toolResults/watch',
   'workspace/archiveSession',
   'workspace/create',
+  'workspace/deleteSession',
   'workspace/delete',
   'workspace/follow',
   'workspace/insertBefore',
@@ -539,6 +548,30 @@ export class HarnessRemoteBridge {
       return this.gateway.dispatch(params.endpoint, { args }, signal)
     }
     this.assertAllowed(params.endpoint)
+    // DSH 0.4.1-alpha.2 added official permanent session deletion at
+    // workspace/deleteSession. The Kovisun DSH Go fork still calls the older
+    // session/deletion + session/delete aliases over the relay, so translate
+    // those two endpoints to the official Gateway method here.
+    if (params.endpoint === 'session/deletion') {
+      return { ok: true, value: { supported: true, version: 1 } }
+    }
+    if (params.endpoint === 'session/delete') {
+      const root = isRecord(params.payload) ? params.payload : {}
+      const args = isRecord(root.args) ? root.args : root
+      const inner = args.request ?? args._request ?? args
+      const sessionId = isRecord(inner) && typeof inner.sessionId === 'string' ? inner.sessionId : ''
+      if (sessionId.length === 0) throw new RpcError('INVALID_MESSAGE', 'A sessionId is required to delete a session.')
+      const result = await this.gateway.dispatch('workspace/deleteSession', { args: { request: { sessionId } } }, AbortSignal.timeout(DEFAULT_CALL_TIMEOUT_MS))
+      if (!result.ok) {
+        const error = result.error
+        throw new RpcError(error?.code ?? 'INTERNAL_ERROR', error?.message ?? 'Session deletion failed.', error?.details)
+      }
+      this.sessionListCache?.invalidate()
+      const ids = isRecord(result.value) && Array.isArray(result.value.deletedSessionIds)
+        ? result.value.deletedSessionIds.filter((id): id is string => typeof id === 'string')
+        : [sessionId]
+      return { ok: true, value: { deleted: true, sessionId, deletedSessionIds: ids } }
+    }
     if (streamOnlyCalls.includes(params.endpoint)) throw new RpcError('METHOD_NOT_ALLOWED', 'Use a stream for this endpoint.')
     if (params.endpoint === 'actionCards/act') await this.checkCardAction(params.payload)
     if (TERMINAL_STREAMS.has(params.endpoint)) throw new RpcError('METHOD_NOT_ALLOWED', 'Use a stream for this terminal endpoint.')
