@@ -172,6 +172,38 @@ export function parseAttentionWebhookUrl(value: unknown): URL | undefined {
 export interface RefreshPolicy {
   sliding: boolean
   maxLifetimeDays?: number
+  /**
+   * Fork extension: lifetime window in days. `0` means refresh tokens never
+   * expire (and forces sliding renewal). Omitted keeps the upstream 30-day window.
+   */
+  ttlDays?: number
+}
+
+/**
+ * `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS`: legacy fork variable. `0` keeps refresh
+ * tokens from expiring at all; N (1..36500) uses an N-day window. Invalid values
+ * fall back to the upstream 30 days with a warning, matching the old fork.
+ */
+export function normalizeRefreshTokenTtlMs(value: unknown): number {
+  const fallback = 30 * 86400_000
+  if (value === undefined || value === null) return fallback
+  if (typeof value === 'string' && value.trim() === '') return fallback
+  const days = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(days) || !Number.isInteger(days) || days < 0 || days > 36_500) {
+    console.warn('[config] Invalid DSH_SERVER_REFRESH_TOKEN_TTL_DAYS. Must be an integer between 0 and 36500. Falling back to 30.')
+    return fallback
+  }
+  return days === 0 ? 0 : days * 86400_000
+}
+
+/** `DSH_SERVER_REFRESH_TOKEN_SLIDING`: legacy fork switch, renew the refresh deadline on every rotation. */
+export function normalizeRefreshTokenSliding(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  const normalized = String(value).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['', '0', 'false', 'no', 'off'].includes(normalized)) return false
+  console.warn('[config] Invalid DSH_SERVER_REFRESH_TOKEN_SLIDING. Use 1/0. Falling back to 0.')
+  return false
 }
 
 export function parseRefreshPolicy(env: NodeJS.ProcessEnv): RefreshPolicy {
@@ -179,11 +211,25 @@ export function parseRefreshPolicy(env: NodeJS.ProcessEnv): RefreshPolicy {
   if (!['0', '1', 'false', 'true'].includes(flag)) {
     throw new Error('Invalid DSH_SERVER_REFRESH_SLIDING_ENABLED: expected 0, 1, false or true.')
   }
-  const sliding = flag === '1' || flag === 'true'
+  let sliding = flag === '1' || flag === 'true'
   const days = env.DSH_SERVER_REFRESH_MAX_LIFETIME_DAYS?.trim()
-  if (!days) return { sliding }
-  if (!sliding || !/^\d+$/.test(days) || Number(days) < 30 || Number(days) > 36500) {
-    throw new Error('DSH_SERVER_REFRESH_MAX_LIFETIME_DAYS requires sliding renewal and an integer from 30 to 36500.')
+  let maxLifetimeDays: number | undefined
+  if (days) {
+    if (!sliding || !/^\d+$/.test(days) || Number(days) < 30 || Number(days) > 36500) {
+      throw new Error('DSH_SERVER_REFRESH_MAX_LIFETIME_DAYS requires sliding renewal and an integer from 30 to 36500.')
+    }
+    maxLifetimeDays = Number(days)
   }
-  return { sliding, maxLifetimeDays: Number(days) }
+  const legacyTtl = env.DSH_SERVER_REFRESH_TOKEN_TTL_DAYS?.trim()
+  if (legacyTtl !== undefined && legacyTtl !== '') {
+    const ttlMs = normalizeRefreshTokenTtlMs(legacyTtl)
+    const ttlDays = Math.round(ttlMs / 86400_000)
+    sliding = sliding || normalizeRefreshTokenSliding(env.DSH_SERVER_REFRESH_TOKEN_SLIDING) || ttlDays === 0
+    return {
+      sliding,
+      ...(ttlDays === 0 ? {} : maxLifetimeDays === undefined ? {} : { maxLifetimeDays }),
+      ttlDays,
+    }
+  }
+  return { sliding, ...(maxLifetimeDays === undefined ? {} : { maxLifetimeDays }) }
 }

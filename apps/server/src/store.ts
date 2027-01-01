@@ -74,6 +74,8 @@ export type SavedMembership = z.infer<typeof savedMembershipSchema>
 type SavedToken = z.infer<typeof tokenSchema>
 const DAY = 86_400_000
 const REFRESH_WINDOW = 30 * DAY
+/** Stand-in deadline when `DSH_SERVER_REFRESH_TOKEN_TTL_DAYS=0` (~273,972 years ahead). */
+const NEVER_EXPIRES = 8.64e15
 // Legacy rotations kept the exact deadline from the initial grant.
 const grantStart = (record: SavedToken) => record.startedAt ?? record.expires - REFRESH_WINDOW
 type SaveSnapshot = {
@@ -152,6 +154,19 @@ export class Store {
     if (!pairingEnabled) delete this.state.pairings
     this.state.version = 2
     Object.assign(this.state, { account, verifier })
+    // Turning the lifetime off must also free devices that already hold a token,
+    // otherwise they would have to be authorized again before benefiting.
+    if (this.refreshPolicy.ttlDays === 0) {
+      for (const record of Object.values(this.state.tokens)) {
+        if (record.kind === 'refresh' && record.expires < NEVER_EXPIRES) {
+          record.startedAt ??= record.expires - REFRESH_WINDOW
+          record.expires = NEVER_EXPIRES
+        }
+        if (record.recovery?.refreshExpires !== undefined && record.recovery.refreshExpires < NEVER_EXPIRES) {
+          record.recovery.refreshExpires = NEVER_EXPIRES
+        }
+      }
+    }
     this.saveSync()
   }
   private saveSync(): void {
@@ -609,9 +624,11 @@ export class Store {
   ): { tokens: Record<string, SavedToken>; issued: IssuedTokens } {
     const now = Date.now()
     const startedAt = previous ? grantStart(previous.record) : now
-    const { sliding, maxLifetimeDays } = this.refreshPolicy
-    const deadline = previous && !sliding ? previous.record.expires : now + REFRESH_WINDOW
-    const refreshTokenExpiresAt = maxLifetimeDays === undefined
+    const { sliding, maxLifetimeDays, ttlDays } = this.refreshPolicy
+    const neverExpires = ttlDays === 0
+    const windowMs = ttlDays === undefined || neverExpires ? REFRESH_WINDOW : ttlDays * DAY
+    const deadline = neverExpires ? NEVER_EXPIRES : previous && !sliding ? previous.record.expires : now + windowMs
+    const refreshTokenExpiresAt = neverExpires || maxLifetimeDays === undefined
       ? deadline : Math.min(deadline, startedAt + maxLifetimeDays * DAY)
     if (refreshTokenExpiresAt <= now) throw new ApiError('TOKEN_EXPIRED', 401)
     const tokens: Record<string, SavedToken> = {}
